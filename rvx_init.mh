@@ -139,3 +139,27 @@ check_python:
 	@echo from ${PYTHON_CONFIG_FILE}
 	@echo PYTHON3_CMD=${PYTHON3_CMD}
 	@${PYTHON3_CMD} --version
+
+## install gui ##
+
+GUI_DNF_PACKAGE_LIST?=xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil libxkbcommon-x11 mesa-libEGL mesa-libGL fontconfig dbus-libs
+GUI_APT_PACKAGE_LIST?=libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon-x11-0 libegl1 libgl1 libfontconfig1 libdbus-1-3
+GUI_PIP_PACKAGE_LIST?=pyside6-essentials
+
+install_gui:
+ifneq ($(OS),Windows_NT)
+	@if [ "$$(uname -s)" = "Linux" ]; then \
+	  if command -v apt-get >/dev/null; then \
+	    echo "sudo apt-get install -y ${GUI_APT_PACKAGE_LIST}"; \
+	    sudo apt-get install -y ${GUI_APT_PACKAGE_LIST} || exit 1; \
+	  elif command -v dnf >/dev/null; then \
+	    echo "sudo dnf install -y ${GUI_DNF_PACKAGE_LIST}"; \
+	    sudo dnf install -y ${GUI_DNF_PACKAGE_LIST} || { echo "[FAIL] if xcb-util-cursor is NOT found, enable EPEL first: sudo dnf install epel-release"; exit 1; }; \
+	  else \
+	    echo "[WARN] neither apt-get nor dnf is found: install the X11/xcb libraries for Qt by hand"; \
+	  fi; \
+	fi
+endif
+	${PIP3_CMD} install ${GUI_PIP_PACKAGE_LIST}
+
+.PHONY: check_python install_gui

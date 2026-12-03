@@ -154,6 +154,10 @@ APP_CFG_NAME_LIST=$(patsubst %${CFG_SUFFIX},%,$(notdir ${APP_CFG_LIST}))
 app_list:
 	@echo ${APP_CFG_NAME_LIST}
 
+# e.g. make gui CFG_FILE=./app/mnist_lenet5.snn.jsonc
+gui:
+	@${PYTHON3_CMD} ./npx_gui.py $(CFG_FILE) -app_dir "${APP_CFG_DIR}"
+
 ${APP_CFG_NAME_LIST}:%: %.train %.test %.riscv
 
 $(addsuffix .train, ${APP_CFG_NAME_LIST}):%.train:

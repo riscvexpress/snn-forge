@@ -96,3 +96,17 @@ make mnist_lenet5 GPU_ID=0   # same, on GPU 0 (default GPU_ID=-1: CPU)
 ```
 
 Results are written to `result`.
+
+### GUI
+
+`npx_gui.py` creates and edits `.snn.jsonc` files. It needs PySide6, which `make install` does not install.
+
+```sh
+make install_gui                                    # install PySide6, and on Linux the X11/xcb libraries (sudo)
+make gui                                            # start with a small MNIST network
+make gui CFG_FILE=./app/mnist_lenet5.snn.jsonc      # edit an existing application
+```
+
+- The network diagram (layers, output shapes, shortcuts) and the errors are updated while editing. Click a layer in the diagram to edit it; Ctrl+wheel zooms.
+- `Build Check` (F5) builds the PyTorch network and runs one zero input through it.
+- Saving over a file removes its comments; the GUI asks first.
