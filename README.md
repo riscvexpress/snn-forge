@@ -97,6 +97,27 @@ make mnist_lenet5 GPU_ID=0   # same, on GPU 0 (default GPU_ID=-1: CPU)
 
 Results are written to `result`.
 
+### Open datasets
+
+`input` in `preprocess` is `<name>_opendataset`. `make prepare_dataset DATASET_LIST="<name> ..."` downloads and prepares them ahead of training (training does it too when a dataset is missing); `DATASET_LIST=all` takes every one below except `ucr_<name>` (UrbanSound8K alone is a 6 GB download).
+
+- Images: `mnist`, `kmnist`, `fmnist`, `cifar10`, `gtsrb`; events: `dvsgesture`; audio: `speechcommands`.
+- Time series, converted once to 1-channel images in the MNIST format (see `npx_opendataset_prepare.py` for the split of each):
+
+| name | data | input_size | classes | example app |
+|---|---|---|---|---|
+| `ecg` | MIT-BIH ECG beat | 16x16 | 5 | `ecg5_l4ccff_ws8` |
+| `gas` | UCI gas sensor drift | 16x8 | 6 | |
+| `har` | UCI HAR, 9 inertial channels | 9x128 | 6 | |
+| `eeg` | Bonn epilepsy EEG, 1.13 s chunk | 14x14 | 5 | `eeg_l4ccff` |
+| `cwru` | CWRU bearing vibration, 1024 samples | 32x32 | 10 | `cwru_l4cccf` |
+| `wisdm` | WISDM phone accelerometer x/y/z | 3x128 | 6 | `wisdm_l4ccff` |
+| `pamap2` | PAMAP2, 18 IMU channels | 18x128 | 12 | `pamap2_l5cccff` |
+| `ucr_<name>` | one set of the UCR archive, e.g. `ucr_FordA`, folded into a square | depends on the set | | `ucr_forda_l3ccf` |
+| `shd` | Spiking Heidelberg Digits, time bins x channel groups | 50x70 | 20 | `shd_l5cccff` |
+| `esc50` | ESC-50 environmental sound, log-mel | 64x40 | 50 | `esc50_l5cccff` |
+| `urbansound8k` | UrbanSound8K, log-mel (6 GB download) | 64x40 | 10 | `urbansound8k_l5cccff` |
+
 ### GUI
 
 `npx_gui.py` creates and edits `.snn.jsonc` files. It needs PySide6, which `make install` does not install.

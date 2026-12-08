@@ -274,6 +274,9 @@ class MainWindow(QMainWindow):
     menu = QMenu(self)
     for node_type in NEW_NODES:
       menu.addAction(node_type, lambda _=False, node_type=node_type: self.add_node(node_type))
+      if node_type == 'Conv2d':
+        for variant in CONV_VARIANTS:
+          menu.addAction(variant, lambda _=False, variant=variant: self.add_node(variant))
     add_button = QPushButton('Add')
     add_button.setMenu(menu)
     button_row = QHBoxLayout()

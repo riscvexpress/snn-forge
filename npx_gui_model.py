@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,7 +18,9 @@ class Field(NamedTuple):
   required: bool = False
 
 
-DATASET_NAMES = ('mnist', 'kmnist', 'fmnist', 'cifar10', 'gtsrb', 'dvsgesture', 'speechcommands', 'ecg', 'gas', 'har')
+DATASET_NAMES = ('mnist', 'kmnist', 'fmnist', 'cifar10', 'gtsrb', 'dvsgesture', 'speechcommands', 'ecg', 'gas', 'har',
+                 'eeg', 'cwru', 'wisdm', 'pamap2', 'shd', 'esc50', 'urbansound8k',
+                 'ucr_FordA', 'ucr_Wafer', 'ucr_ElectricDevices')  # any ucr_<name> of the UCR archive works
 # input_size, input_channels, output_classes
 DATASET_PRESETS = {
   'mnist_opendataset': ([28, 28], 1, 10),
@@ -26,6 +29,20 @@ DATASET_PRESETS = {
   'cifar10_opendataset': ([32, 32], 3, 10),
   'gtsrb_opendataset': ([32, 32], 3, 43),
   'dvsgesture_opendataset': ([128, 128], 2, 11),
+  # time series converted by npx_opendataset_prepare.py (speechcommands depends on its mel options)
+  'ecg_opendataset': ([16, 16], 1, 5),
+  'gas_opendataset': ([16, 8], 1, 6),
+  'har_opendataset': ([9, 128], 1, 6),
+  'eeg_opendataset': ([14, 14], 1, 5),
+  'cwru_opendataset': ([32, 32], 1, 10),
+  'wisdm_opendataset': ([3, 128], 1, 6),
+  'pamap2_opendataset': ([18, 128], 1, 12),
+  'shd_opendataset': ([50, 70], 1, 20),
+  'esc50_opendataset': ([64, 40], 1, 50),
+  'urbansound8k_opendataset': ([64, 40], 1, 10),
+  'ucr_FordA_opendataset': ([23, 22], 1, 2),
+  'ucr_Wafer_opendataset': ([13, 12], 1, 2),
+  'ucr_ElectricDevices_opendataset': ([10, 10], 1, 7),
 }
 
 SECTION_FIELDS = {
@@ -100,6 +117,11 @@ NEW_NODES = {
   'Leaky': {'beta': 1.0, 'reset_mechanism': 'subtract', 'learn_threshold': False},
   'Shortcut': {'op': 'Identity'},
 }
+# Add menu entries that are Conv2d nodes with set options; channels follow the previous layer
+CONV_VARIANTS = {
+  'Depthwise Conv2d': {'kernel_size': 3, 'stride': 1, 'padding': 1},  # groups = in_channels = out_channels
+  'Pointwise Conv2d': {'kernel_size': 1, 'stride': 1, 'padding': 0, 'groups': 1},
+}
 
 
 def value_to_text(field: Field, value) -> str:
@@ -158,6 +180,7 @@ def window_size(size: int, kernel_size: int, stride: int, padding: int) -> int:
 class NodeResult(NamedTuple):
   in_shape: tuple  # of the layer, or of the node a Shortcut skips from; None if unknown
   out_shape: tuple
+  depth: int  # weight layers since the last neuron
 
 
 class AppModel:
@@ -198,13 +221,51 @@ class AppModel:
     return f'{node_type.lower()}_{index}'
 
   def add_node(self, node_type: str, index: int):
+    """node_type is a key of NEW_NODES or CONV_VARIANTS"""
+    if node_type in CONV_VARIANTS:
+      return self.add_conv_variant(node_type, index)
     node = {'name': self.new_name(node_type), 'type': node_type, **NEW_NODES[node_type]}
     if node_type == 'Shortcut':
-      # the last neuron but one is what a residual block usually skips from
-      neurons = [each['name'] for each in self.nodes[:index] if each['type'] in NEURON_TYPES]
-      if neurons:
-        node = {'name': node['name'], 'type': node_type, 'skip_from': neurons[-2:][0], 'op': 'Identity'}
+      node = {'name': node['name'], 'type': node_type, **self.default_shortcut(index)}
     self.nodes.insert(index, node)
+
+  def add_conv_variant(self, variant: str, index: int):
+    shape = self.check()[0][index-1].out_shape if index > 0 else None
+    if shape is None and index == 0:
+      shape = (self.root['global'].get('input_channels'),)
+    channels = shape[0] if shape and len(shape) in (1, 3) and isinstance(shape[0], int) else 16
+    node = {'name': self.new_name('Conv2d'), 'type': 'Conv2d', 'in_channels': channels, 'out_channels': channels}
+    node.update(CONV_VARIANTS[variant])
+    if variant == 'Depthwise Conv2d':
+      node['groups'] = channels
+    self.nodes.insert(index, node)
+
+  def default_shortcut(self, index: int) -> dict:
+    """options of a Shortcut inserted at index whose two sides have the same shape and number of weight layers"""
+    result_list = self.check()[0][:index]
+    sources = list(range(index - 1))  # skipping from the previous node would add it to itself
+    neurons = [each for each in sources if self.nodes[each]['type'] in NEURON_TYPES]
+    if index > 0 and self.nodes[index-1]['type'] in NEURON_TYPES:
+      preferred = neurons[-1:]
+    else:
+      # the last neuron but one starts the usual residual block: neuron, conv, neuron, conv, shortcut
+      preferred = neurons[-2:-1]
+    ordered = preferred + neurons[::-1] + sources[::-1]
+    for source in ordered:
+      before = result_list[source]
+      now = result_list[index-1]
+      if before.out_shape is None or now.out_shape is None:
+        continue
+      skip_from = {'skip_from': self.nodes[source]['name']}
+      if before.depth == now.depth and before.out_shape == now.out_shape:
+        return {**skip_from, 'op': 'Identity'}
+      if before.depth + 1 == now.depth and len(before.out_shape) == len(now.out_shape) == 3:
+        for stride in range(1, before.out_shape[1] + 1):
+          if tuple(window_size(each, 1, stride, 0) for each in before.out_shape[1:]) == now.out_shape[1:]:
+            return {**skip_from, 'op': 'Conv2d', 'in_channels': before.out_shape[0], 'out_channels': now.out_shape[0],
+                    'kernel_size': 1, 'stride': stride, 'padding': 0}
+    # nothing fits: leave a Shortcut that check() explains
+    return {**({'skip_from': self.nodes[ordered[0]]['name']} if ordered else {}), 'op': 'Identity'}
 
   def duplicate_node(self, index: int):
     node = copy.deepcopy(self.nodes[index])
@@ -240,7 +301,11 @@ class AppModel:
           node['in_features'] = shape[0]
         elif len(shape) == 3 and (node['type'] == 'Conv2d' or
                                   (node['type'] == 'Shortcut' and node.get('op', 'Conv2d') == 'Conv2d')):
+          multiplier = depthwise_multiplier(node)
           node['in_channels'] = shape[0]
+          if multiplier:  # a depthwise convolution stays depthwise
+            node['groups'] = shape[0]
+            node['out_channels'] = shape[0] * multiplier
       if self.nodes == previous:
         break
 
@@ -264,6 +329,7 @@ class AppModel:
     timesteps = self.root['preprocess'].get('timesteps')
     if isinstance(timesteps, int) and timesteps < 1:
       errors.append('preprocess: timesteps must be 1 or more')
+    errors += self.check_split()
 
     info = self.root['global']
     try:
@@ -276,7 +342,6 @@ class AppModel:
 
     result_list = []
     depth = 0  # weight layers since the last neuron; both sides of a shortcut must agree
-    depth_list = []
     index_of = {}
     for index, node in enumerate(self.nodes):
       name = node['name']
@@ -288,7 +353,7 @@ class AppModel:
           in_shape = None
         else:
           in_shape = result_list[source].out_shape
-          skip_depth = depth_list[source] + (node.get('op', 'Conv2d') == 'Conv2d')
+          skip_depth = result_list[source].depth + (node.get('op', 'Conv2d') == 'Conv2d')
           if skip_depth != depth:
             errors.append(f'{name}: adds a tensor after {skip_depth} weight layer(s) to one after {depth}')
       try:
@@ -309,8 +374,7 @@ class AppModel:
       if node['type'] not in NEURON_TYPES and 'neuron_type' in node:
         errors.append(f'{name}: neuron_type belongs to the neuron that follows')
       shape = out_shape
-      result_list.append(NodeResult(in_shape, out_shape))
-      depth_list.append(depth)
+      result_list.append(NodeResult(in_shape, out_shape, depth))
       index_of[name] = index
 
     if not self.nodes:
@@ -320,6 +384,23 @@ class AppModel:
     elif shape is not None and shape != (info.get('output_classes'),):
       errors.append(f'nodes: the network outputs {shape_text(shape)}, but output_classes is {info.get("output_classes")}')
     return result_list, errors, warnings
+
+  def check_split(self) -> list:
+    """what NpxDataManager rejects when the training starts"""
+    dataset = re.sub(r'_(open)?dataset$', '', str(self.root['preprocess'].get('input', '')))
+    split_method = self.root['train'].get('split_method') or ('stratified_group' if dataset == 'gtsrb' else 'stratified')
+    errors = []
+    if str(self.root['preprocess'].get('augmentation', 'none')).lower() != 'none':
+      if dataset in ('dvsgesture', 'speechcommands'):
+        errors.append(f'preprocess: augmentation is not supported for {dataset}')
+      elif split_method == 'stratified':
+        is_default = not self.root['train'].get('split_method')
+        errors.append('train: augmentation does not work with split_method stratified'
+                      + (f' (the default for {dataset})' if is_default else '')
+                      + ', use ' + ('stratified_group or random' if dataset == 'gtsrb' else 'random'))
+    if split_method == 'stratified_group' and dataset != 'gtsrb':
+      errors.append('train: split_method stratified_group works only with gtsrb')
+    return errors
 
   @staticmethod
   def node_shape(node: dict, shape: tuple, errors: list, warnings: list) -> tuple:
@@ -356,6 +437,9 @@ class AppModel:
 
     if len(shape) != 3:
       raise ValueError(f'{node_type} needs a 2D input, not {shape_text(shape)}')
+    if 1 in shape[1:]:  # NpxCfgParser.elaborate_for_riscv asserts input_info.dims == 2
+      warnings.append(f'{node["name"]}: the riscv conversion needs an input of at least 2 in both directions,'
+                      f' not {shape[1]}x{shape[2]}')
     is_conv = (node_type == 'Conv2d')
     kernel_size = option('kernel_size', 3 if is_conv and not is_shortcut else 1)
     # a pooling layer strides by its kernel by default, a pooling Shortcut by 1
@@ -374,16 +458,36 @@ class AppModel:
     size = tuple(window_size(each, kernel_size, stride, padding) for each in shape[1:])
     if min(size) < 1:
       raise ValueError(f'kernel_size {kernel_size} is larger than the input {shape_text(shape)}')
-    # the same formulas as NpxCfgParser.elaborate_for_riscv
-    riscv_size = tuple((each + 2*padding - (kernel_size - 1))//stride if is_conv else each//stride for each in shape[1:])
-    if riscv_size != size:
-      warnings.append(f'{node["name"]}: training makes {size[0]}x{size[1]}, but the riscv conversion computes'
-                      f' {riscv_size[0]}x{riscv_size[1]}')
     return (channels,) + size
 
 
 def shape_text(shape) -> str:
   return '?' if shape is None else 'x'.join(str(each) for each in shape)
+
+
+def depthwise_multiplier(node: dict) -> int:
+  """out_channels per input channel of a depthwise Conv2d (groups == in_channels > 1), else 0"""
+  if node.get('type') != 'Conv2d':
+    return 0
+  groups, in_channels, out_channels = node.get('groups', 1), node.get('in_channels'), node.get('out_channels')
+  if not all(isinstance(each, int) for each in (groups, in_channels, out_channels)):
+    return 0
+  if groups > 1 and groups == in_channels and out_channels % groups == 0:
+    return out_channels // groups
+  return 0
+
+
+def conv_kind(node: dict) -> str:
+  """Depthwise, Pointwise, Grouped or plain Conv2d"""
+  multiplier = depthwise_multiplier(node)
+  if multiplier:
+    return 'Depthwise' + (f' x{multiplier}' if multiplier > 1 else '')
+  groups = node.get('groups', 1)
+  if groups != 1:
+    return f'Grouped({groups})'
+  if node.get('kernel_size', 3) == 1:
+    return 'Pointwise'
+  return 'Conv2d'
 
 
 def node_summary(node: dict) -> str:
@@ -396,8 +500,8 @@ def node_summary(node: dict) -> str:
   if node_type in ('Conv2d', 'MaxPool2d', 'AvgPool2d'):
     kernel_size = node.get('kernel_size', 3 if node_type == 'Conv2d' else 1)
     stride = node.get('stride', 1 if node_type == 'Conv2d' else kernel_size)
-    result = f'{node_type} {kernel_size}x{kernel_size}, stride {stride}'
-    return result + (f', groups {node["groups"]}' if node.get('groups', 1) != 1 else '')
+    kind = conv_kind(node) if node_type == 'Conv2d' else node_type
+    return f'{kind} {kernel_size}x{kernel_size}, stride {stride}'
   return node_type
 
 

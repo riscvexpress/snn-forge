@@ -239,6 +239,12 @@ def keep_only(section, key_list):
     del section[key]
 
 
+def get_window_size(size: int, kernel_size: int, stride: int, padding: int) -> int:
+  return (size + 2*padding - kernel_size)//stride + 1
+
+def get_pool_size(size: int, layer_info) -> int:
+  return get_window_size(size, layer_info.get('kernel_size', layer_info['stride']), layer_info['stride'], layer_info.get('padding', 0))
+
 class NpxCfgParser():
   def __init__(self, path: Path = None):
     super().__init__()
@@ -393,8 +399,7 @@ class NpxCfgParser():
         output_datatype *= weight_datatype
         output_size = []
         for each_size in layer_info['input_info'].size:
-          new_size = int((each_size + (2*layer_info['padding']) - (
-            layer_info['kernel_size']-1)) / layer_info['stride'])
+          new_size = get_window_size(each_size, layer_info['kernel_size'], layer_info['stride'], layer_info['padding'])
           output_size.append(new_size)
         out_channels = layer_info['out_channels']
 
@@ -413,8 +418,7 @@ class NpxCfgParser():
           output_datatype *= weight_datatype
           output_size = []
           for each_size in layer_info['input_info'].size:
-            new_size = int((each_size + (2*layer_info['padding']) - (
-              layer_info['kernel_size']-1)) / layer_info['stride'])
+            new_size = get_window_size(each_size, layer_info['kernel_size'], layer_info['stride'], layer_info['padding'])
             output_size.append(new_size)
           out_channels = layer_info['out_channels']
 
@@ -433,7 +437,7 @@ class NpxCfgParser():
           out_channels = layer_info['input_info'].channels
           output_size = []
           for each_size in layer_info['input_info'].size:
-            output_size.append(int(each_size/layer_info['stride']))
+            output_size.append(get_pool_size(each_size, layer_info))
 
         else:
           assert 0, layer_info['type']
@@ -452,7 +456,7 @@ class NpxCfgParser():
         out_channels = layer_info['input_info'].channels
         output_size = []
         for each_size in layer_info['input_info'].size:
-          new_size = int(each_size/layer_info['stride'])
+          new_size = get_pool_size(each_size, layer_info)
           output_size.append(new_size)
       elif layer_info.name in ('Leaky', 'Synaptic', 'Alpha'):
         output_scale = 1

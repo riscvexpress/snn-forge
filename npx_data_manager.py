@@ -145,7 +145,7 @@ class NpxDataManager():
         is_open_dataset = False
         if self.name.endswith('_opendataset'):
             self.name = self.name[:-len('_opendataset')]
-            assert self.name in npx_opendataset_prepare.OPEN_DATASETS, self.name
+            assert npx_opendataset_prepare.is_open_dataset(self.name), self.name
             is_open_dataset = True
         elif self.name.endswith('_dataset'):
             self.name = self.name[:-len('_dataset')]
